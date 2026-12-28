@@ -221,4 +221,19 @@ registerStripeRoutes(app);
 // Admin-only bulk user import: POST /admin/migrate-users (CSV in, per-row report out)
 registerMigrationRoutes(app);
 
-export default app;
+export default {
+	fetch: app.fetch,
+	// Daily Cron Trigger (see wrangler.jsonc "triggers"). Does a real Postgres
+	// read so Supabase's free-plan 7-day inactivity pause never kicks in,
+	// independent of whether anyone visits the site. Read-only, and throws on
+	// error so a failed run shows up in Cloudflare's cron event history instead
+	// of silently succeeding.
+	async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
+		const supabase = getSupabase(env);
+		const { error } = await supabase.from('issues').select('slug').limit(1);
+		if (error) {
+			console.error('Keepalive query failed:', error);
+			throw new Error(`Supabase keepalive query failed: ${error.message}`);
+		}
+	},
+};
