@@ -23,9 +23,16 @@ function cacheKey(userId: string) {
 }
 
 // Given the user's newest `memberships` row, decide whether it still grants
-// access. Subscription rows are status-only — a Stripe webhook keeps `status`
-// current. A gift row (no Stripe subscription) is never touched after creation,
-// so it also has to be within its `current_period_end`.
+// access. `status` is the primary signal — a Stripe webhook keeps a
+// subscription row's status current, and a gift row is 'active' from creation.
+// `current_period_end`, when present, is also enforced as a defense-in-depth
+// backstop for BOTH row kinds: a row past its own period end is denied even if
+// `status` still reads active, so a lapsed/canceled subscription whose
+// `customer.subscription.updated`/`.deleted` webhook was missed, delayed, or
+// never delivered doesn't grant access indefinitely — the same way an expired
+// gift is denied. A null `current_period_end` (an open-ended gift, or a
+// subscription whose period end Stripe/our webhook hasn't recorded) is never
+// treated as expired; it just isn't checked, leaving `status` as the only signal.
 export function membershipRowGrantsAccess(row: {
 	status: string;
 	current_period_end: string | null;
@@ -33,8 +40,7 @@ export function membershipRowGrantsAccess(row: {
 }): boolean {
 	if (!MEMBERSHIP_ACTIVE_STATUSES.includes(row.status)) return false;
 
-	const isGift = row.stripe_subscription_id === null;
-	if (isGift && row.current_period_end) {
+	if (row.current_period_end) {
 		const expiresAt = Date.parse(row.current_period_end);
 		if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) return false;
 	}
@@ -97,10 +103,11 @@ export async function resolveAccess(c: { env: Env }, userId: string): Promise<Ac
 
 // NOTE: authMiddleware must run before this. Admins bypass the membership
 // check entirely (they can view issue content with no membership at all);
-// everyone else needs their most recent `memberships` row to have a status
-// in MEMBERSHIP_ACTIVE_STATUSES. This is a UX gate, same caveat as
-// adminMiddleware — the real security is Supabase RLS + this Worker being
-// the only thing holding the service-role key.
+// everyone else needs their most recent `memberships` row to have a status in
+// MEMBERSHIP_ACTIVE_STATUSES AND (see membershipRowGrantsAccess) not be past its
+// own `current_period_end`. This is a UX gate, same caveat as adminMiddleware —
+// the real security is Supabase RLS + this Worker being the only thing holding
+// the service-role key.
 //
 // A positive decision ('admin' / 'active_member') is cached in the
 // MEMBERSHIP_CACHE KV namespace for CACHE_TTL_SECONDS so repeat requests

@@ -79,7 +79,7 @@ describe('Stripe endpoints', () => {
 	});
 });
 
-describe('membershipRowGrantsAccess: gift membership expiry', () => {
+describe('membershipRowGrantsAccess: membership expiry (gift and subscription)', () => {
 	const past = new Date(Date.now() - 86_400_000).toISOString();
 	const future = new Date(Date.now() + 86_400_000).toISOString();
 
@@ -95,8 +95,18 @@ describe('membershipRowGrantsAccess: gift membership expiry', () => {
 		expect(membershipRowGrantsAccess({ status: 'active', current_period_end: null, stripe_subscription_id: null })).toBe(true);
 	});
 
-	it('keeps a subscription row status-only, a past current_period_end still grants', () => {
-		expect(membershipRowGrantsAccess({ status: 'active', current_period_end: past, stripe_subscription_id: 'sub_123' })).toBe(true);
+	it('denies an expired subscription (past current_period_end) even with an active status', () => {
+		// Defense-in-depth: catches a lapsed/canceled subscription whose Stripe
+		// webhook was missed, delayed, or never delivered.
+		expect(membershipRowGrantsAccess({ status: 'active', current_period_end: past, stripe_subscription_id: 'sub_123' })).toBe(false);
+	});
+
+	it('grants an unexpired subscription (future current_period_end, active status)', () => {
+		expect(membershipRowGrantsAccess({ status: 'active', current_period_end: future, stripe_subscription_id: 'sub_123' })).toBe(true);
+	});
+
+	it('grants a subscription with no recorded period end (status is the only signal)', () => {
+		expect(membershipRowGrantsAccess({ status: 'active', current_period_end: null, stripe_subscription_id: 'sub_123' })).toBe(true);
 	});
 
 	it('denies any row whose status is not in the active set', () => {

@@ -26,7 +26,14 @@
 			"binding": "MEMBERSHIP_CACHE",
 			"id": "ab05b06d2f5f4b05928a7dd5203350e1"
 		}
-	]
+	],
+	// Keeps the Supabase free-plan project out of its 7-day inactivity pause by
+	// doing one real DB read a day, independent of website traffic.
+	"triggers": {
+		"crons": [
+			"17 4 * * *"
+		]
+	}
 	/**
 	 * Smart Placement
 	 * https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement
