@@ -217,6 +217,25 @@ npm run deploy
 
 ---
 
+## Keepalive Cron Trigger
+
+Supabase pauses free-plan projects after about 7 days of inactivity. A daily
+Cron Trigger (`wrangler.jsonc` → `triggers.crons`) runs the Worker's
+`scheduled` handler (`src/index.ts`), which does a real read —
+`select slug from issues limit 1` — against Supabase. This keeps the project
+active independent of whether anyone visits the site. It's read-only; a
+Supabase error is logged and thrown so the run shows up as failed in
+Cloudflare's cron history instead of silently succeeding.
+
+To check it:
+
+- **Cloudflare dashboard** → Workers & Pages → this worker → **Cron Events**,
+  for run history/status after each deploy.
+- **Locally**: `npx wrangler dev --test-scheduled`, then visit or `curl`
+  `http://localhost:8787/__scheduled?cron=17+4+*+*+*` to trigger a run.
+
+---
+
 ## API reference
 
 | Method | Path                        | Auth             | Description                                                         |
