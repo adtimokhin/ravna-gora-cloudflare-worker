@@ -21,7 +21,10 @@ const MAX_ROWS = 500;
 const PASSWORD_MIN = 8;
 const PASSWORD_MAX = 72;
 
-const ALLOWED_ROLES = new Set(['user', 'admin']);
+// profiles.role carries CHECK (role = ANY (ARRAY['member','admin'])). A blank
+// CSV cell means "member" — the common case for a roster import.
+const ALLOWED_ROLES = new Set(['member', 'admin']);
+const DEFAULT_ROLE = 'member';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -101,7 +104,7 @@ interface ParsedRow {
 	password: string;
 	fullName: string | null;
 	emailConfirm: boolean;
-	role: string;
+	role: string; // validated against ALLOWED_ROLES; DEFAULT_ROLE when blank
 	grantMembership: boolean;
 	priceId: string | null;
 	membershipExpiration: string | null; // ISO string, once validated
@@ -129,9 +132,13 @@ function parseRow(get: (col: string) => string | undefined, priceMap: PriceMap):
 		return { message: `password must be ${PASSWORD_MIN}–${PASSWORD_MAX} characters` };
 	}
 
-	const role = (get('role') ?? 'user').trim().toLowerCase() || 'user';
+	// profiles.role: blank -> DEFAULT_ROLE; otherwise must be one the DB's
+	// profiles_role_check accepts (checked here so a typo fails fast with a
+	// clear message instead of a raw Postgres 23514).
+	const roleRaw = (get('role') ?? '').trim().toLowerCase();
+	const role = roleRaw === '' ? DEFAULT_ROLE : roleRaw;
 	if (!ALLOWED_ROLES.has(role)) {
-		return { message: `role must be one of: ${[...ALLOWED_ROLES].join(', ')}` };
+		return { message: `role must be one of: ${[...ALLOWED_ROLES].join(', ')} (or blank for ${DEFAULT_ROLE})` };
 	}
 
 	const emailConfirm = parseBool(get('email_confirm'), true);
@@ -236,6 +243,25 @@ async function grantGiftMembership(
 // ---------------------------------------------------------------------------
 // Route handler
 // ---------------------------------------------------------------------------
+
+// supabase-js rejects with a PostgrestError — a plain object
+// { message, details, hint, code }, NOT an Error instance — so `instanceof Error`
+// misses it and the real cause gets reported as "unknown error". Pull a useful
+// string out of whatever shape we were handed.
+function describeError(err: unknown): string {
+	if (err instanceof Error) return err.message;
+	if (err && typeof err === 'object') {
+		const e = err as Record<string, unknown>;
+		const parts = [e.message, e.code ? `(${e.code})` : '', e.details, e.hint].filter((p): p is string => typeof p === 'string' && p !== '');
+		if (parts.length) return parts.join(' ');
+		try {
+			return JSON.stringify(err);
+		} catch {
+			/* fall through */
+		}
+	}
+	return 'unknown error';
+}
 
 type MembershipOutcome = 'granted' | 'skipped' | 'failed';
 
@@ -351,22 +377,27 @@ async function migrateUsers(c: Context<HonoEnv>) {
 				results.push({ row: rowNum, email: parsed.email, status: 'skipped', reason: 'auth user already exists' });
 			} else {
 				failed++;
-				const reason = err instanceof Error ? err.message : 'auth user creation failed';
+				const reason = describeError(err);
 				console.error('migrate-users: create user failed for', parsed.email, '-', reason);
 				results.push({ row: rowNum, email: parsed.email, status: 'failed', reason });
 			}
 			continue;
 		}
 
-		// 2. upsert the profile row (a handle_new_user trigger, if present,
-		//    may already have made one — onConflict makes this idempotent).
+		// 2. upsert the profile row. This DB has no handle_new_user trigger, so
+		//    the row is created here; `profiles.email` is NOT NULL and
+		//    `profiles.role` is CHECK-constrained (see ALLOWED_ROLES). If
+		//    profiles gains further NOT NULL columns, the row fails with a
+		//    named-column message — add them here when that surfaces.
 		try {
-			const { error } = await supabase.from('profiles').upsert({ id: userId, role: parsed.role }, { onConflict: 'id' });
+			const { error } = await supabase
+				.from('profiles')
+				.upsert({ id: userId, email: parsed.email, role: parsed.role }, { onConflict: 'id' });
 			if (error) throw error;
 		} catch (err) {
 			failed++;
-			const reason = `user created but profile write failed: ${err instanceof Error ? err.message : 'unknown error'}`;
-			console.error('migrate-users: profile upsert failed for', parsed.email, userId, err);
+			const reason = `user created but profile write failed: ${describeError(err)}`;
+			console.error('migrate-users: profile upsert failed for', parsed.email, userId, JSON.stringify(err));
 			results.push({ row: rowNum, email: parsed.email, status: 'failed', user_id: userId, reason });
 			continue;
 		}
@@ -388,8 +419,8 @@ async function migrateUsers(c: Context<HonoEnv>) {
 				result.membership_id = membershipId;
 			} catch (err) {
 				result.membership = 'failed';
-				result.reason = `membership grant failed: ${err instanceof Error ? err.message : 'unknown error'}`;
-				console.error('migrate-users: membership grant failed for', parsed.email, userId, err);
+				result.reason = `membership grant failed: ${describeError(err)}`;
+				console.error('migrate-users: membership grant failed for', parsed.email, userId, JSON.stringify(err));
 			}
 		} else if (parsed.grantMembership) {
 			result.membership = 'skipped';
